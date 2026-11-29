@@ -9,6 +9,23 @@ updates:
       time: "09:00"
       timezone: America/Sao_Paulo
     open-pull-requests-limit: 5
+    ignore:
+      # gtk4 0.9 / libadwaita 0.7 require the gtk-rs 0.20 / gstreamer 0.23 ecosystem,
+      # and src/mpris.rs targets the zbus 4 / zvariant 4 APIs.
+      - dependency-name: "gtk4"
+        versions: [">= 0.10"]
+      - dependency-name: "libadwaita"
+        versions: [">= 0.8"]
+      - dependency-name: "glib"
+        versions: [">= 0.21"]
+      - dependency-name: "gdk-pixbuf"
+        versions: [">= 0.21"]
+      - dependency-name: "gstreamer"
+        versions: [">= 0.24"]
+      - dependency-name: "zbus"
+        versions: [">= 5.0"]
+      - dependency-name: "zvariant"
+        versions: [">= 5.0"]
     groups:
       rust-dependencies:
         patterns:

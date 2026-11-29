@@ -1779,6 +1779,7 @@ fn render_vu_meter_preview_to_file() {
 }
 
 #[test]
+#[ignore = "Requer ffmpeg; valida a geração do GIF em /tmp e atualiza docs/turntable-demo.gif com VINYLPLAYER_UPDATE_SCREENSHOTS"]
 fn render_turntable_hero_gif() {
     use std::f64::consts::TAU;
     let frames_dir = std::path::Path::new("/tmp/vinyl_gif_frames");
@@ -1857,6 +1858,11 @@ fn render_turntable_hero_gif() {
         texture.save_to_png(&frame_path).unwrap();
     }
 
+    let output_gif = if std::env::var_os("VINYLPLAYER_UPDATE_SCREENSHOTS").is_some() {
+        "docs/turntable-demo.gif"
+    } else {
+        "/tmp/vinylplayer-turntable-demo.gif"
+    };
     let status = std::process::Command::new("ffmpeg")
         .args([
             "-y",
@@ -1866,11 +1872,12 @@ fn render_turntable_hero_gif() {
             "/tmp/vinyl_gif_frames/frame_%03d.png",
             "-filter_complex",
             "[0:v] split [a][b];[a] palettegen=max_colors=128:stats_mode=diff [p];[b][p] paletteuse=dither=bayer:bayer_scale=3",
-            "docs/turntable-demo.gif",
+            output_gif,
         ])
         .status()
         .expect("ffmpeg execucao");
     assert!(status.success());
+    assert!(std::path::Path::new(output_gif).exists());
     assert!(std::path::Path::new("docs/turntable-demo.gif").exists());
 }
 
