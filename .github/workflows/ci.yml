@@ -45,6 +45,8 @@ jobs:
         run: |
           desktop-file-validate vinylplayer.desktop
           appstreamcli validate --pedantic io.github.vinylplayer.metainfo.xml
+      - name: Validate Flatpak Cargo sources
+        run: python3 scripts/sync-flatpak-cargo-sources.py --check
       - name: Build release binary
         run: cargo build --release --locked
 

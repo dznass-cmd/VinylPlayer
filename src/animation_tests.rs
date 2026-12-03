@@ -1367,7 +1367,16 @@ fn render_professional_preview() {
         write_silent_wav(&album_dir.join(track_name));
     }
 
-    let default_roots = state::AppState::default_library_roots();
+    let override_roots: Vec<std::path::PathBuf> = std::env::var_os("VINYLPLAYER_PREVIEW_MUSIC_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_dir())
+        .into_iter()
+        .collect();
+    let default_roots = if override_roots.is_empty() {
+        state::AppState::default_library_roots()
+    } else {
+        override_roots
+    };
     let default_scanned = library_sources::scan(&default_roots);
     let library_roots = if default_scanned.tracks.len() >= 2 {
         default_roots
@@ -1402,7 +1411,11 @@ fn render_professional_preview() {
         .unwrap()
         .downcast::<gtk::Stack>()
         .unwrap();
-    pages.set_visible_child_name("albums");
+    let nav_btns = descendants(window.upcast_ref(), |w| w.has_css_class("nav-button"));
+    nav_btns[2]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     let album_navigation = pages
         .child_by_name("albums")
         .unwrap()
@@ -1518,12 +1531,18 @@ fn render_professional_preview() {
     assert!(!second.has_css_class("playback-current"));
     assert!(button.has_css_class("playback-current"));
     save_preview(&window, "/tmp/vinylplayer-playing-track.png");
-    pages.set_visible_child_name("overview");
+    nav_btns[0]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     settle(&main_loop);
     save_preview(&window, "/tmp/vinylplayer-turntable-playing.png");
     save_preview(&window, "docs/turntable-playing.png");
     save_preview(&window, "docs/toca-discos-rpm.png");
-    pages.set_visible_child_name("albums");
+    nav_btns[2]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     album_navigation.set_visible_child_name("browse");
     settle(&main_loop);
     save_preview(&window, "/tmp/vinylplayer-playing-album.png");
@@ -1557,7 +1576,10 @@ fn render_professional_preview() {
     );
     assert_eq!(album_views.visible_child_name().as_deref(), Some("covers"));
 
-    pages.set_visible_child_name("overview");
+    nav_btns[0]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     settle(&main_loop);
 
     // Captura o painel da fila de reprodução (Playback Queue)
@@ -1569,10 +1591,60 @@ fn render_professional_preview() {
     settle(&main_loop);
 
     // Captura a página de playlists
-    pages.set_visible_child_name("playlists");
+    nav_btns[3]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     settle(&main_loop);
     save_preview(&window, "docs/playlists.png");
-    pages.set_visible_child_name("overview");
+
+    // Captura a página da Cabine DJ em inglês com crossfade ativo
+    first.emit_clicked();
+    settle(&main_loop);
+    nav_btns[4]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle(&main_loop);
+    let dj_cards = descendants(window.upcast_ref(), |w| w.has_css_class("dj-mode-card"));
+    if dj_cards.len() >= 4 {
+        dj_cards[3]
+            .downcast_ref::<gtk::ToggleButton>()
+            .unwrap()
+            .set_active(true);
+        let exit_loop = main_loop.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+            exit_loop.quit()
+        });
+        main_loop.run();
+        let mix_btns = descendants(window.upcast_ref(), |w| w.has_css_class("dj-mix-btn"));
+        if let Some(mix_btn) = mix_btns
+            .first()
+            .and_then(|w| w.downcast_ref::<gtk::Button>())
+        {
+            if mix_btn.is_sensitive() {
+                mix_btn.emit_clicked();
+                let exit_loop = main_loop.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
+                    exit_loop.quit()
+                });
+                main_loop.run();
+            }
+        }
+        save_preview(&window, "docs/dj-booth.png");
+        audio.finish_crossfade();
+        let _ = audio.stop();
+        dj_cards[0]
+            .downcast_ref::<gtk::ToggleButton>()
+            .unwrap()
+            .set_active(true);
+        settle(&main_loop);
+    }
+
+    nav_btns[0]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
     settle(&main_loop);
 
     // Captura a janela de configurações (Settings)

@@ -28,13 +28,18 @@ Crafted with **Rust**, **GTK4 / Libadwaita**, and **GStreamer / PipeWire**.
 - **Real-Time Cairo Turntable:** Vinyl platter and precision tonearm rendered in real-time with accurate angular physics and smooth vector graphics (VSync-locked via `FrameClock`).
 - **33 ⅓ & 45 RPM Speeds:** Dynamic speed selector toggle with authentic angular velocity (3.49 rad/s and 4.71 rad/s).
 - **Technics SL-1200 Aesthetics:** Brushed graphite chassis, beveled tactile buttons, rim stroboscope, quartz lock indicator, and an incandescent target light illuminating the record groove.
-- **Auto-DJ Booth (`Alt+5`) & Dual-Deck Crossfader:** True equal-power GStreamer dual-deck crossfading (`0s`–`12s`), **Random Mix Modes** (*Random Flow*, *Party Chaos*), and **Intelligent Mix Modes** (*Smart Flow*, *Seed Radio*, *Energy Journey*) powered by background BPM/energy analysis, Camelot harmonic key matching, `Smart Outro Cue`, and `Auto Tempo Blend`.
+- **Auto-DJ Booth (`Alt+5`) & Dual-Deck Crossfader:** Live Cairo dual-deck console with an interactive mouse-draggable crossfader, selectable curves (**Equal-Power**, **Long Smooth**, **Sharp Drop**), **Random Mix Modes** (*Random Flow*, *Party Chaos*), and **Intelligent Mix Modes** (*Smart Flow*, *Seed Radio*, *Energy Journey*) powered by full-library BPM/energy profiling, Camelot harmonic key matching, `Smart Outro Cue`, `Trim Intro Silence`, `Up Next` setlist preview, and `Auto Tempo Blend`.
 - **Dynamic Center Label:** Rotating album cover artwork with typographic speed & track inscriptions.
 - **Smooth Needle Drop:** Authentic procedural acoustic vinyl needle drop sound effect triggered seamlessly when starting playback.
 - **Analog Stereo VU Meters:** Vintage backlit meters featuring true physical ballistics (300ms attack time and natural exponential decay).
 - **Floating Volume HUD:** Audiophile-grade circular volume gauge activated on mouse scroll or keyboard shortcuts.
 - **6 Analog Theme Palettes:** Amber Gold, Marantz Blue, Emerald Tube, Ruby Sunset, Midnight Violet, and Obsidian Silver.
 - **Dual Language Support:** Full native localization in **English** and **Brazilian Portuguese**, with auto-detection and persistent preferences.
+
+<div align="center">
+  <img src="docs/turntable-playing.png" alt="Turntable Playback" width="48%" />
+  <img src="docs/dj-booth.png" alt="Auto-DJ Booth & Dual-Deck Crossfader" width="48%" />
+</div>
 
 <div align="center">
   <img src="docs/vu-meter.png" alt="Analog VU Meters" width="48%" />
