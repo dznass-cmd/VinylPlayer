@@ -247,6 +247,16 @@ impl Theme {
             .dj-live-badge:hover {{ background: {bor}; color: {hov}; }}
             .dj-pill-btn:checked {{ background: {bg}; border-color: {bor}; color: {acc}; }}
             .dj-badge-smart {{ background: {bbg}; border-color: {bbor}; color: {acc}; }}
+            .eq-button.active, .eq-button.active > button {{ color: {acc}; background: {bbg}; border-color: {bor}; }}
+            .eq-button.active:hover, .eq-button.active > button:hover {{ color: {hov}; background: {bbor}; }}
+            .eq-band-slider highlight {{ background: {acc}; }}
+            .eq-popover switch:checked {{ background: {acc}; }}
+            .eq-popover switch slider {{ background: #f2f3f5; }}
+            .eq-popover checkbutton check:checked {{ background: {acc}; border-color: {acc}; color: {txt}; }}
+            .mini-cover-button:hover .mini-cover-clickable,
+            .mini-cover-clickable:hover {{ border-color: {acc}; box-shadow: 0 0 0 1px {acc}; }}
+            .recent-age-pill {{ background: rgba(16, 17, 19, 0.84); border-color: {bor}; color: {acc}; }}
+            .recent-track-age-pill {{ background: {bbg}; border-color: {bbor}; color: {acc}; }}
             "#,
             label = self.label(),
             acc = acc,

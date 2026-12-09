@@ -286,6 +286,8 @@ pub fn nav_title(lang: Language, page: &str) -> &'static str {
         (_, "playlists") => "Playlists",
         (Language::En, "dj") => "DJ Booth",
         (Language::PtBr, "dj") => "Cabine DJ",
+        (Language::En, "recent") => "Recently Added",
+        (Language::PtBr, "recent") => "Recém-adicionadas",
         (Language::En, _) => "Turntable",
         (Language::PtBr, _) => "Toca-Discos",
     }

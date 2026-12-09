@@ -2018,8 +2018,12 @@ fn dj_booth_switches_modes_mixes_and_renders() {
     assert!(!audio.is_crossfading());
     assert_eq!(audio.active_deck(), 1);
 
-    // Switch Crossfade Curve pill to Sharp Drop (last of the 10 .dj-pill-btn widgets)
-    let pill_btns = descendants(window.upcast_ref(), |w| w.has_css_class("dj-pill-btn"));
+    // Switch Crossfade Curve pill to Sharp Drop (last of the 10 .dj-pill-btn widgets inside DJ Booth)
+    let dj_booth = descendants(window.upcast_ref(), |w| w.has_css_class("dj-booth"))
+        .into_iter()
+        .next()
+        .unwrap();
+    let pill_btns = descendants(&dj_booth, |w| w.has_css_class("dj-pill-btn"));
     assert_eq!(pill_btns.len(), 10);
     pill_btns[9]
         .downcast_ref::<gtk::ToggleButton>()
@@ -2039,6 +2043,342 @@ fn dj_booth_switches_modes_mixes_and_renders() {
     settle(&main_loop);
     assert_eq!(manager.snapshot().dj.mode, crate::dj::DjMixMode::RandomFlow);
 
+    window.close();
+    settle(&main_loop);
+    audio.element().set_state(gstreamer::State::Null).unwrap();
+    audio
+        .aux_element()
+        .set_state(gstreamer::State::Null)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "Requer sessão gráfica; valida Popover EQ 10 bandas, presets, ReplayGain e persistência"]
+fn eq_popover_opens_selects_presets_replaygain_and_renders() {
+    gtk::init().unwrap();
+    let config = state::TestConfig::new();
+    std::fs::write(config.path(), r#"{"language": "en"}"#).unwrap();
+    let manager = state::StateManager::with_path(config.path());
+
+    let app = Application::builder()
+        .application_id("io.github.vinylplayer.eqtest")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let audio = build_ui_with_state(&app, manager.clone());
+    let main_loop = glib::MainLoop::new(None, false);
+    settle(&main_loop);
+
+    let window = app.active_window().unwrap();
+    let eq_btns = descendants(window.upcast_ref(), |w| w.has_css_class("eq-button"));
+    assert_eq!(eq_btns.len(), 1);
+    let eq_btn = eq_btns[0].downcast_ref::<gtk::MenuButton>().unwrap();
+    assert!(!eq_btn.has_css_class("active"));
+
+    let pop = eq_btn.popover().unwrap();
+    gtk::prelude::WidgetExt::activate_action(&window, "win.toggle-eq", None).unwrap();
+    settle(&main_loop);
+    assert!(pop.is_visible());
+
+    let pill_btns = descendants(pop.upcast_ref(), |w| w.has_css_class("dj-pill-btn"));
+    assert_eq!(pill_btns.len(), 9);
+    // Select VinylWarm preset (index 1) and ReplayGain Track mode (index 7)
+    pill_btns[1]
+        .downcast_ref::<gtk::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+    pill_btns[7]
+        .downcast_ref::<gtk::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+    settle(&main_loop);
+
+    let snap = manager.snapshot();
+    assert_eq!(snap.dsp.eq_preset, crate::dsp::EqPreset::VinylWarm);
+    assert_eq!(snap.dsp.rg_mode, crate::dsp::ReplayGainMode::Track);
+    assert_eq!(audio.dsp().eq_preset, crate::dsp::EqPreset::VinylWarm);
+    assert!(eq_btn.has_css_class("active"));
+
+    // Snapshot popover widget directly to /tmp/vinylplayer-eq-popover.png
+    let snapshot = gtk::Snapshot::new();
+    let pw = pop.width().max(480) as f64;
+    let ph = pop.height().max(360) as f64;
+    gtk::WidgetPaintable::new(Some(&pop)).snapshot(&snapshot, pw, ph);
+    if let Some(node) = snapshot.to_node() {
+        let renderer = gtk::gsk::CairoRenderer::new();
+        renderer.realize(None::<&gdk::Surface>).unwrap();
+        renderer
+            .render_texture(&node, None)
+            .save_to_png("/tmp/vinylplayer-eq-popover.png")
+            .unwrap();
+        renderer.unrealize();
+    }
+
+    gtk::prelude::WidgetExt::activate_action(&window, "win.toggle-eq", None).unwrap();
+    settle(&main_loop);
+    assert!(!pop.is_visible());
+
+    window.close();
+    settle(&main_loop);
+    audio.element().set_state(gstreamer::State::Null).unwrap();
+    audio
+        .aux_element()
+        .set_state(gstreamer::State::Null)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "Requer sessão gráfica; valida aba Recém-adicionadas, busca, detalhe e clique na capa do player"]
+fn recent_tab_and_player_cover_destination_work() {
+    gtk::init().unwrap();
+    let config = state::TestConfig::new();
+    let music_root = config.path().with_file_name("recent_lib");
+    let old_album = music_root.join("OldAlbum");
+    let fresh_album = music_root.join("FreshAlbum");
+    std::fs::create_dir_all(&old_album).unwrap();
+    std::fs::create_dir_all(&fresh_album).unwrap();
+
+    let t_old = old_album.join("01 - Ancient Echo.wav");
+    write_silent_wav(&t_old);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    let t_fresh_1 = fresh_album.join("01 - Morning Light.wav");
+    write_silent_wav(&t_fresh_1);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    let t_fresh_2 = fresh_album.join("02 - Midnight Groove.wav");
+    write_silent_wav(&t_fresh_2);
+
+    std::fs::write(config.path(), r#"{"language": "en"}"#).unwrap();
+    let manager = state::StateManager::with_path(config.path());
+    manager.update_library_folders(vec![music_root.clone()]);
+    manager.flush_now().unwrap();
+
+    let app = Application::builder()
+        .application_id("io.github.vinylplayer.recenttest")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gtk::gio::Cancellable>).unwrap();
+    let (audio, catalog) = build_ui_with_catalog(&app, manager.clone());
+    let sink = gstreamer::ElementFactory::make("fakesink")
+        .property("sync", true)
+        .build()
+        .unwrap();
+    audio.element().set_property("audio-sink", &sink);
+
+    let main_loop = glib::MainLoop::new(None, false);
+    wait_for_catalog(&catalog, &main_loop);
+    settle(&main_loop);
+
+    let window = app.active_window().unwrap();
+    let nav_btns = descendants(window.upcast_ref(), |w| w.has_css_class("nav-button"));
+    assert!(nav_btns.len() >= 6);
+    nav_btns[5]
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    settle(&main_loop);
+
+    let main_pages = descendants(window.upcast_ref(), |w| w.widget_name() == "main-pages")[0]
+        .clone()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+    assert_eq!(main_pages.visible_child_name().as_deref(), Some("recent"));
+    assert_eq!(manager.snapshot().active_view, "recent");
+
+    // Aguarda carregamento assíncrono do RecentCatalog via gio::spawn_blocking
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let cards = descendants(window.upcast_ref(), |w| {
+            w.has_css_class("recent-album-card")
+        });
+        let rows = descendants(window.upcast_ref(), |w| {
+            w.widget_name() == "recent-tracks-list"
+        })
+        .into_iter()
+        .next()
+        .map(|l| descendants(&l, |w| w.has_css_class("track-row-item")).len())
+        .unwrap_or(0);
+        if cards.len() == 2 && rows == 3 {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timeout waiting for recent cards/rows (cards={}, rows={})",
+            cards.len(),
+            rows
+        );
+        let exit = main_loop.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(25), move || exit.quit());
+        main_loop.run();
+    }
+
+    // Verifica ordem: FreshAlbum primeiro, OldAlbum segundo
+    let cards = descendants(window.upcast_ref(), |w| {
+        w.has_css_class("recent-album-card")
+    });
+    let album_titles: Vec<String> = cards
+        .iter()
+        .filter_map(|card| {
+            descendants(card, |w| w.has_css_class("recent-album-title"))
+                .into_iter()
+                .next()
+                .and_then(|lbl| lbl.downcast::<gtk::Label>().ok())
+                .map(|lbl| lbl.text().to_string())
+        })
+        .collect();
+    assert_eq!(album_titles, vec!["FreshAlbum", "OldAlbum"]);
+
+    // Verifica ordem das faixas recentes: t_fresh_2 primeiro
+    let tracks_list = descendants(window.upcast_ref(), |w| {
+        w.widget_name() == "recent-tracks-list"
+    })[0]
+        .clone();
+    let track_names: Vec<String> = descendants(&tracks_list, |w| w.has_css_class("track-row-name"))
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+        .map(|l| l.text().to_string())
+        .collect();
+    assert_eq!(
+        track_names,
+        vec![
+            "02 - Midnight Groove",
+            "01 - Morning Light",
+            "01 - Ancient Echo",
+        ]
+    );
+
+    // Filtra via search-box
+    let search_entry = descendants(window.upcast_ref(), |w| w.has_css_class("search-box"))[0]
+        .clone()
+        .downcast::<gtk::SearchEntry>()
+        .unwrap();
+    search_entry.set_text("OldAlbum");
+    settle(&main_loop);
+
+    let flow_grid = descendants(window.upcast_ref(), |w| {
+        w.widget_name() == "recent-albums-grid"
+    })[0]
+        .clone();
+    let visible_cards: usize = descendants(&flow_grid, |w| w.is::<gtk::FlowBoxChild>())
+        .into_iter()
+        .filter(|c| c.is_visible())
+        .count();
+    assert_eq!(visible_cards, 1);
+
+    search_entry.set_text("");
+    settle(&main_loop);
+
+    // Clica em FreshAlbum e valida detalhe inline + botão Voltar
+    let first_album_btn = descendants(&cards[0], |w| w.has_css_class("album-cover-button"))[0]
+        .clone()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    first_album_btn.emit_clicked();
+    settle(&main_loop);
+
+    let recent_nav = descendants(window.upcast_ref(), |w| {
+        w.widget_name() == "recent-navigation"
+    })[0]
+        .clone()
+        .downcast::<gtk::Stack>()
+        .unwrap();
+    assert_eq!(recent_nav.visible_child_name().as_deref(), Some("detail"));
+
+    let back_btn = descendants(window.upcast_ref(), |w| w.widget_name() == "album-back")[0]
+        .clone()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    back_btn.emit_clicked();
+    settle(&main_loop);
+    assert_eq!(recent_nav.visible_child_name().as_deref(), Some("browse"));
+
+    // Clica no botão "Play recent" e verifica clique/tooltip/resolução da capa na player bar
+    let play_recent_btn = descendants(window.upcast_ref(), |w| {
+        w.widget_name() == "recent-play-all"
+    })[0]
+        .clone()
+        .downcast::<gtk::Button>()
+        .unwrap();
+    assert!(play_recent_btn.is_sensitive());
+    play_recent_btn.emit_clicked();
+    wait_for_audio(&audio, &main_loop, gstreamer::State::Playing);
+    let cover_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let player_cover = descendants(window.upcast_ref(), |w| {
+        w.widget_name() == "player-bar-cover"
+    })[0]
+        .clone();
+    loop {
+        let ready = player_cover.has_css_class("mini-cover-clickable")
+            && player_cover
+                .tooltip_text()
+                .is_some_and(|t| t.contains("02 - Midnight Groove.wav"));
+        if ready {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < cover_deadline,
+            "unexpected tooltip: {}",
+            player_cover.tooltip_text().unwrap_or_default()
+        );
+        let exit = main_loop.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(50), move || exit.quit());
+        main_loop.run();
+    }
+    let tip = player_cover.tooltip_text().unwrap_or_default().to_string();
+    assert!(
+        tip.contains("02 - Midnight Groove.wav"),
+        "unexpected tooltip: {tip}"
+    );
+    assert_eq!(resolve_current_track_path(&audio), Some(t_fresh_2.clone()));
+    assert!(player_cover.cursor().is_some());
+
+    // Clicar na capa da barra inferior abre o álbum da faixa dentro do próprio player ("albums" -> "detail")
+    player_cover
+        .downcast_ref::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let reveal_deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        let on_albums = main_pages.visible_child_name().as_deref() == Some("albums");
+        let album_nav = descendants(window.upcast_ref(), |w| {
+            w.widget_name() == "album-navigation"
+        })
+        .into_iter()
+        .next()
+        .and_then(|w| w.downcast::<gtk::Stack>().ok());
+        let on_detail = album_nav
+            .as_ref()
+            .and_then(|s| s.visible_child_name())
+            .as_deref()
+            == Some("detail");
+        let has_highlighted_row = !descendants(window.upcast_ref(), |w| {
+            w.widget_name() == "revealed-track-row"
+        })
+        .is_empty();
+        if on_albums && on_detail && has_highlighted_row {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < reveal_deadline,
+            "timeout waiting for player cover reveal (on_albums={on_albums}, on_detail={on_detail}, highlighted={has_highlighted_row})"
+        );
+        let exit = main_loop.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(25), move || exit.quit());
+        main_loop.run();
+    }
+    assert_eq!(manager.snapshot().active_view, "albums");
+    let revealed_btn = descendants(window.upcast_ref(), |w| {
+        w.widget_name() == "revealed-track-row"
+    })[0]
+        .clone();
+    let playing_btns = descendants(&revealed_btn, |w| w.has_css_class("playback-current"));
+    assert!(
+        !playing_btns.is_empty(),
+        "expected revealed track row to be marked with .playback-current"
+    );
+
+    let _ = audio.stop();
     window.close();
     settle(&main_loop);
     audio.element().set_state(gstreamer::State::Null).unwrap();

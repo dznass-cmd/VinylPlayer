@@ -71,6 +71,8 @@ mod audio;
 mod dj;
 mod dj_view;
 mod donate;
+mod dsp;
+mod eq_view;
 mod file_open;
 mod i18n;
 mod library;
@@ -84,6 +86,7 @@ mod playback_queue;
 mod playlist;
 mod playlist_view;
 mod queue_view;
+mod recent_view;
 mod scrobbler;
 mod search;
 mod secrets;
@@ -364,6 +367,10 @@ fn build_ui_with_catalog(
         &dj_view::dj_booth_view(&dj_ctrl, &angle, &state_mgr),
         Some("dj"),
     );
+    stack.add_named(
+        &recent_view::recent_library_view(&audio, &search_hub, initial_tracks.clone()),
+        Some("recent"),
+    );
     let library_status = gtk::Label::new(Some(&catalog.summary()));
     library_status.set_xalign(0.0);
     library_status.add_css_class("library-status");
@@ -423,6 +430,17 @@ fn build_ui_with_catalog(
                 Some(page),
             );
         }
+        if let Some(old) = stack.child_by_name("recent") {
+            stack.remove(&old);
+        }
+        stack.add_named(
+            &recent_view::recent_library_view(
+                &library_audio,
+                &library_search,
+                report.tracks.clone(),
+            ),
+            Some("recent"),
+        );
         if let Some(visible) = visible {
             stack.set_visible_child_name(&visible);
         }
@@ -641,7 +659,145 @@ fn build_ui_with_catalog(
             }
         }
     };
-    let (player_bar_widget, mute_btn, shuffle_btn, repeat_btn) = player_bar(
+    let albums_nav_btn_weak = nav_buttons
+        .iter()
+        .find(|(_, page, _)| *page == "albums")
+        .map(|(b, _, _)| b.downgrade());
+    let reveal_track_for_bar = {
+        let albums_btn = albums_nav_btn_weak;
+        let main_stack = stack.downgrade();
+        let rev_catalog = catalog.clone();
+        let rev_audio = audio.clone();
+        move |track_path: &std::path::Path| {
+            if let Some(btn) = albums_btn.as_ref().and_then(|w| w.upgrade()) {
+                btn.emit_clicked();
+            }
+            let Some(st) = main_stack.upgrade() else {
+                return;
+            };
+            let Some(albums_widget) = st.child_by_name("albums") else {
+                return;
+            };
+            let Ok(album_nav) = albums_widget.downcast::<gtk::Stack>() else {
+                return;
+            };
+
+            let folder = track_path.parent().map(std::path::Path::to_path_buf);
+            let mut folder_tracks: Vec<std::path::PathBuf> = {
+                let report = rev_catalog.report.borrow();
+                if let Some(ref dir) = folder {
+                    report
+                        .tracks
+                        .iter()
+                        .filter(|p| p.parent() == Some(dir.as_path()))
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            };
+            if folder_tracks.is_empty() {
+                folder_tracks.push(track_path.to_path_buf());
+            }
+
+            let target = track_path.to_path_buf();
+            let engine = rev_audio.clone();
+            let nav_weak = album_nav.downgrade();
+            let init_meta = engine.metadata();
+            let fallback_album = init_meta.album;
+            let fallback_cover_path = init_meta.cover_path;
+            let fallback_cover_bytes = init_meta.cover_bytes;
+            glib::MainContext::default().spawn_local(async move {
+                let target_bg = target.clone();
+                let Ok((album_title, sorted_tracks, cover_pixels)) =
+                    gtk::gio::spawn_blocking(move || {
+                        let (sorted, tags) =
+                            library::order_tracks(folder_tracks, library::read_order);
+                        let album_title = tags
+                            .as_ref()
+                            .and_then(|t| t.album.clone())
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| {
+                                if !fallback_album.trim().is_empty() {
+                                    Some(fallback_album)
+                                } else {
+                                    None
+                                }
+                            })
+                            .or_else(|| {
+                                target_bg
+                                    .parent()
+                                    .and_then(|p| p.file_name())
+                                    .and_then(|n| n.to_str())
+                                    .map(|s| s.to_string())
+                            })
+                            .unwrap_or_else(|| "Album".to_string());
+                        let cover_source = sorted.first().unwrap_or(&target_bg);
+                        let cover_pb = audio::find_cover(cover_source)
+                            .or(fallback_cover_path)
+                            .and_then(|p| thumb_cache::load_cached_thumbnail(&p, 256))
+                            .or_else(|| {
+                                fallback_cover_bytes.as_ref().and_then(|b| {
+                                    let loader = gdk_pixbuf::PixbufLoader::new();
+                                    if loader.write(b).is_ok() && loader.close().is_ok() {
+                                        loader.pixbuf()
+                                    } else {
+                                        None
+                                    }
+                                })
+                            });
+                        let thumb = cover_pb.map(|pb| {
+                            (
+                                pb.width(),
+                                pb.height(),
+                                pb.rowstride() as usize,
+                                pb.has_alpha(),
+                                pb.read_pixel_bytes().to_vec(),
+                            )
+                        });
+                        (album_title, sorted, thumb)
+                    })
+                    .await
+                else {
+                    return;
+                };
+
+                let Some(nav) = nav_weak.upgrade() else {
+                    return;
+                };
+                let cover_pic = cover_pixels.map(|(w, h, stride, alpha, pixels)| {
+                    let fmt = if alpha {
+                        gdk::MemoryFormat::R8g8b8a8
+                    } else {
+                        gdk::MemoryFormat::R8g8b8
+                    };
+                    let bytes = glib::Bytes::from_owned(pixels);
+                    let tex = gdk::MemoryTexture::new(w, h, fmt, &bytes, stride);
+                    let pic = gtk::Picture::new();
+                    pic.set_paintable(Some(&tex));
+                    pic
+                });
+
+                if let Some(previous) = nav.child_by_name("detail") {
+                    nav.remove(&previous);
+                }
+                let detail = album_detail_focused(
+                    &engine,
+                    &album_title,
+                    Rc::new(sorted_tracks),
+                    cover_pic.as_ref(),
+                    &nav,
+                    Some(&target),
+                );
+                nav.add_named(&detail, Some("detail"));
+                nav.set_visible_child_name("detail");
+
+                let (st, uri) = engine.playback_identity();
+                now_playing::sync(&uri, st);
+            });
+        }
+    };
+    let (player_bar_widget, mute_btn, shuffle_btn, repeat_btn, eq_btn) = player_bar(
         &playing,
         &audio,
         &state_mgr,
@@ -650,6 +806,7 @@ fn build_ui_with_catalog(
         &volume_hud,
         &dj_ctrl,
         open_dj_for_bar,
+        reveal_track_for_bar,
     );
     root.append(&player_bar_widget);
 
@@ -748,8 +905,24 @@ fn build_ui_with_catalog(
         }
     });
     window.add_action(&donate_action);
+    let toggle_eq = gtk::gio::SimpleAction::new("toggle-eq", None);
+    let eq_weak = eq_btn.downgrade();
+    toggle_eq.connect_activate(move |_, _| {
+        if let Some(btn) = eq_weak.upgrade() {
+            if let Some(pop) = btn.popover() {
+                if pop.is_visible() {
+                    btn.popdown();
+                } else {
+                    btn.popup();
+                }
+            }
+        }
+    });
+    window.add_action(&toggle_eq);
+
     app.set_accels_for_action("win.donate", &["<Control><Shift>d"]);
     app.set_accels_for_action("win.toggle-queue", &["<Control>j"]);
+    app.set_accels_for_action("win.toggle-eq", &["<Control>e"]);
     app.set_accels_for_action("win.focus-search", &["<Control>f"]);
     app.set_accels_for_action("win.library-settings", &["<Control>comma"]);
     app.set_accels_for_action("win.open-track", &["<Control>o"]);
@@ -808,6 +981,7 @@ fn build_ui_with_catalog(
                 gdk::Key::_3 => Some(2),
                 gdk::Key::_4 => Some(3),
                 gdk::Key::_5 => Some(4),
+                gdk::Key::_6 => Some(5),
                 _ => None,
             };
             if let Some(idx) = target_idx {
@@ -982,7 +1156,7 @@ fn sidebar() -> (gtk::Widget, Vec<(gtk::Button, &'static str, &'static str)>) {
         &'static str,
     );
     let mut nav_buttons = Vec::new();
-    let items: [NavSpec; 5] = [
+    let items: [NavSpec; 6] = [
         (
             "media-optical-symbolic",
             |l| i18n::nav_title(l, "overview"),
@@ -1012,6 +1186,12 @@ fn sidebar() -> (gtk::Widget, Vec<(gtk::Button, &'static str, &'static str)>) {
             |l| i18n::nav_title(l, "dj"),
             |l| i18n::pick_for(l, "DJ Booth · Alt+5", "Cabine DJ · Alt+5"),
             "dj",
+        ),
+        (
+            "document-open-recent-symbolic",
+            |l| i18n::nav_title(l, "recent"),
+            |l| i18n::pick_for(l, "Recently Added · Alt+6", "Recém-adicionadas · Alt+6"),
+            "recent",
         ),
     ];
 
@@ -1333,6 +1513,7 @@ fn album_library_view(
     paths: Vec<std::path::PathBuf>,
 ) -> gtk::Widget {
     let navigation = gtk::Stack::new();
+    navigation.set_widget_name("album-navigation");
     navigation.set_hexpand(true);
     navigation.set_vexpand(true);
     let outer = gtk::Box::new(Orientation::Vertical, 12);
@@ -1942,12 +2123,23 @@ fn album_grid(
     (scroll.upcast(), grid)
 }
 
-fn album_detail(
+pub(crate) fn album_detail(
     audio: &Arc<AudioEngine>,
     album: &str,
     tracks: Rc<Vec<std::path::PathBuf>>,
     cover: Option<&gtk::Picture>,
     navigation: &gtk::Stack,
+) -> gtk::Widget {
+    album_detail_focused(audio, album, tracks, cover, navigation, None)
+}
+
+fn album_detail_focused(
+    audio: &Arc<AudioEngine>,
+    album: &str,
+    tracks: Rc<Vec<std::path::PathBuf>>,
+    cover: Option<&gtk::Picture>,
+    navigation: &gtk::Stack,
+    highlight_track: Option<&std::path::Path>,
 ) -> gtk::Widget {
     let page = gtk::Box::new(Orientation::Vertical, 22);
     page.set_margin_start(28);
@@ -2031,19 +2223,41 @@ fn album_detail(
     let list = gtk::ListBox::new();
     list.set_selection_mode(gtk::SelectionMode::None);
     list.add_css_class("library-list");
+    let mut target_row: Option<gtk::Widget> = None;
     for (index, path) in tracks.iter().cloned().enumerate() {
-        list.append(&track_row_in_queue(
-            audio,
-            path,
-            false,
-            Some((tracks.clone(), index)),
-        ));
+        let row = track_row_in_queue(audio, path.clone(), false, Some((tracks.clone(), index)));
+        if highlight_track.is_some_and(|t| t == path.as_path()) {
+            row.set_widget_name("revealed-track-row");
+            row.add_css_class("track-row-highlighted");
+            target_row = Some(row.clone());
+        }
+        list.append(&row);
     }
     let scroll = gtk::ScrolledWindow::new();
     scroll.set_vexpand(true);
     scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
     scroll.set_child(Some(&list));
     page.append(&scroll);
+    if let Some(target_w) = target_row {
+        let scroll_weak = scroll.downgrade();
+        let list_weak = list.downgrade();
+        let row_weak = target_w.downgrade();
+        glib::idle_add_local_once(move || {
+            let (Some(sc), Some(li), Some(ro)) = (
+                scroll_weak.upgrade(),
+                list_weak.upgrade(),
+                row_weak.upgrade(),
+            ) else {
+                return;
+            };
+            if let Some(bounds) = ro.compute_bounds(&li) {
+                let adj = sc.vadjustment();
+                let target_y = (bounds.y() as f64 - adj.page_size() * 0.35)
+                    .clamp(0.0, (adj.upper() - adj.page_size()).max(0.0));
+                adj.set_value(target_y);
+            }
+        });
+    }
     page.upcast()
 }
 
@@ -2056,6 +2270,16 @@ fn track_row_in_queue(
     path: std::path::PathBuf,
     nested: bool,
     queue: Option<(Rc<Vec<std::path::PathBuf>>, usize)>,
+) -> gtk::Widget {
+    track_row_in_queue_with_tag(audio, path, nested, queue, None)
+}
+
+pub(crate) fn track_row_in_queue_with_tag(
+    audio: &Arc<AudioEngine>,
+    path: std::path::PathBuf,
+    nested: bool,
+    queue: Option<(Rc<Vec<std::path::PathBuf>>, usize)>,
+    age_tag: Option<(u64, u64)>,
 ) -> gtk::Widget {
     let button = gtk::Button::new();
     button.set_hexpand(true);
@@ -2088,6 +2312,21 @@ fn track_row_in_queue(
 
     row_box.append(&note);
     row_box.append(&name_label);
+    if let Some((added_secs, now_secs)) = age_tag.filter(|(ts, _)| *ts > 0) {
+        let age_lbl = gtk::Label::new(Some(&library::format_relative_added(
+            added_secs,
+            now_secs,
+            i18n::current(),
+        )));
+        age_lbl.add_css_class("recent-track-age-pill");
+        let age_weak = age_lbl.downgrade();
+        i18n::connect(&age_lbl, move |lang| {
+            if let Some(lbl) = age_weak.upgrade() {
+                lbl.set_text(&library::format_relative_added(added_secs, now_secs, lang));
+            }
+        });
+        row_box.append(&age_lbl);
+    }
     row_box.append(&badge);
     button.set_child(Some(&row_box));
 
@@ -3340,6 +3579,56 @@ fn next_mute_toggle(cur_vol: f64, pre_mute: &Cell<f64>) -> f64 {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn track_path_from_uri_or_fallback(
+    uri: &str,
+    queue_fallback: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    let trimmed = uri.trim();
+    if !trimmed.is_empty() {
+        if let Ok((path, _)) = glib::filename_from_uri(trimmed) {
+            return Some(path);
+        }
+        if trimmed.starts_with('/') {
+            return Some(std::path::PathBuf::from(trimmed));
+        }
+    }
+    queue_fallback
+}
+
+fn resolve_current_track_path(audio: &AudioEngine) -> Option<std::path::PathBuf> {
+    let (_, id_uri) = audio.playback_identity();
+    let uri = if id_uri.is_empty() {
+        audio.metadata().uri
+    } else {
+        id_uri
+    };
+    track_path_from_uri_or_fallback(&uri, audio.current_track_path())
+}
+
+fn update_player_cover_interaction(
+    cover_btn: &gtk::Button,
+    cover_stack: &gtk::Stack,
+    path: Option<&std::path::Path>,
+) {
+    if let Some(p) = path {
+        cover_btn.add_css_class("mini-cover-clickable");
+        cover_stack.add_css_class("mini-cover-clickable");
+        cover_btn.set_cursor_from_name(Some("pointer"));
+        let filename = p.file_name().and_then(|n| n.to_str()).unwrap_or("track");
+        let tip = match i18n::current() {
+            i18n::Language::En => format!("Show album in player\n{filename}"),
+            i18n::Language::PtBr => format!("Mostrar álbum no player\n{filename}"),
+        };
+        cover_btn.set_tooltip_text(Some(&tip));
+    } else {
+        cover_btn.remove_css_class("mini-cover-clickable");
+        cover_stack.remove_css_class("mini-cover-clickable");
+        cover_btn.set_cursor_from_name(None);
+        cover_btn.set_tooltip_text(None);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn player_bar(
     playing: &Rc<Cell<bool>>,
     audio: &Arc<AudioEngine>,
@@ -3349,7 +3638,14 @@ fn player_bar(
     volume_hud: &Rc<RefCell<VolumeHudState>>,
     dj_ctrl: &Rc<RefCell<dj_view::DjController>>,
     open_dj: impl Fn() + 'static,
-) -> (gtk::Widget, gtk::Button, gtk::Button, gtk::Button) {
+    reveal_track: impl Fn(&std::path::Path) + 'static,
+) -> (
+    gtk::Widget,
+    gtk::Button,
+    gtk::Button,
+    gtk::Button,
+    gtk::MenuButton,
+) {
     let bar = gtk::Box::new(Orientation::Horizontal, 20);
     bar.add_css_class("player-bar");
 
@@ -3364,6 +3660,28 @@ fn player_bar(
     cover_stack.set_height_request(48);
     cover_stack.set_overflow(gtk::Overflow::Hidden);
     cover_stack.add_css_class("mini-cover-container");
+
+    let cover_btn = gtk::Button::new();
+    cover_btn.set_widget_name("player-bar-cover");
+    cover_btn.add_css_class("flat");
+    cover_btn.add_css_class("mini-cover-button");
+    cover_btn.set_valign(gtk::Align::Center);
+    cover_btn.set_halign(gtk::Align::Center);
+    cover_btn.set_child(Some(&cover_stack));
+
+    update_player_cover_interaction(
+        &cover_btn,
+        &cover_stack,
+        resolve_current_track_path(audio).as_deref(),
+    );
+    {
+        let click_audio = audio.clone();
+        cover_btn.connect_clicked(move |_| {
+            if let Some(track_path) = resolve_current_track_path(&click_audio) {
+                reveal_track(&track_path);
+            }
+        });
+    }
 
     let mini_disc = gtk::Image::from_icon_name("media-optical-symbolic");
     mini_disc.set_pixel_size(26);
@@ -3418,7 +3736,7 @@ fn player_bar(
     text_group.append(&title_lbl);
     text_group.append(&artist_lbl);
 
-    left_group.append(&cover_stack);
+    left_group.append(&cover_btn);
     left_group.append(&text_group);
     bar.append(&left_group);
 
@@ -3682,8 +4000,10 @@ fn player_bar(
         }
         glib::Propagation::Stop
     });
+    let eq_bar_btn = eq_view::build_eq_bar_button(audio, state_mgr);
     right_group.add_controller(vol_scroll);
 
+    right_group.append(&eq_bar_btn);
     right_group.append(&mute_btn);
     right_group.append(&vol);
     right_group.append(&quality_badge);
@@ -3701,6 +4021,7 @@ fn player_bar(
     let tick_vol_icon = vol_icon.clone();
     let tick_title = title_lbl.clone();
     let tick_artist = artist_lbl.clone();
+    let tick_cover_btn = cover_btn.clone();
     let tick_cover_stack = cover_stack.clone();
     let tick_mini_picture = mini_picture.clone();
     let tick_last_cover_key = last_cover_key.clone();
@@ -3837,7 +4158,12 @@ fn player_bar(
                 tick_artist.set_text("VinylPlayer");
             }
 
-            // Atualização dinâmica da mini capa do álbum no player bar
+            // Atualização dinâmica da mini capa do álbum e tooltip/destino no player bar
+            update_player_cover_interaction(
+                &tick_cover_btn,
+                &tick_cover_stack,
+                resolve_current_track_path(&tick_audio).as_deref(),
+            );
             let cover_key = if let Some(ref p) = m.cover_path {
                 format!("path:{}", p.display())
             } else if let Some(ref b) = m.cover_bytes {
@@ -4135,7 +4461,7 @@ fn player_bar(
         glib::ControlFlow::Continue
     });
 
-    (bar.upcast(), mute_btn, shuffle_btn, repeat_btn)
+    (bar.upcast(), mute_btn, shuffle_btn, repeat_btn, eq_bar_btn)
 }
 
 fn format_time(us: i64) -> String {
@@ -4551,6 +4877,66 @@ const BASE_CSS: &str = r#"
         .dj-upnext-row:hover {
             background: rgba(255, 255, 255, 0.05); border-color: rgba(255, 255, 255, 0.11);
         }
+        .eq-button > button {
+            padding: 4px 9px; border-radius: 999px; background: rgba(255, 255, 255, 0.04);
+            border: 1px solid rgba(255, 255, 255, 0.08); color: #9a9da3; min-height: 0;
+        }
+        .eq-button > button:hover {
+            background: rgba(255, 255, 255, 0.09); color: #f2f2f2;
+        }
+        .eq-rack {
+            background: rgba(0, 0, 0, 0.28); border: 1px solid #2b2e33;
+            border-radius: 10px; padding: 10px 8px;
+        }
+        .eq-band-slider trough {
+            min-width: 4px; background: #26292e; border-radius: 999px;
+        }
+        .eq-band-slider highlight {
+            background: #dfc08d; border-radius: 999px;
+        }
+        .eq-band-slider slider {
+            min-width: 14px; min-height: 14px; border-radius: 999px;
+            background: #d9dde3; border: 1px solid #16181a; margin: -5px;
+        }
+        .eq-axis-label { font-size: 9px; font-weight: 600; color: #74787f; padding-right: 4px; }
+        .eq-val-label { font-size: 9.5px; font-weight: 700; color: #c8cbd1; font-variant-numeric: tabular-nums; }
+        .eq-freq-label { font-size: 9.5px; font-weight: 700; color: #8c9098; }
+        .eq-tuning-box {
+            background: rgba(255, 255, 255, 0.02); border: 1px solid #2b2e33;
+            border-radius: 10px; padding: 10px 12px;
+        }
+        .eq-param-label { font-size: 11px; font-weight: 600; color: #b9bdc4; }
+        .eq-popover switch { border-radius: 999px; background: #2c2f34; }
+        .eq-popover switch:checked { background: #dfc08d; }
+        .eq-popover switch slider { border-radius: 999px; background: #e8eaed; }
+        .eq-popover checkbutton check:checked { background: #dfc08d; border-color: #dfc08d; color: #141517; }
+        .mini-cover-button {
+            padding: 0; margin: 0; border: none; background: transparent;
+            min-width: 0; min-height: 0; border-radius: 10px;
+        }
+        .mini-cover-clickable { transition: border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease; }
+        .mini-cover-button:hover .mini-cover-clickable,
+        .mini-cover-clickable:hover { border-color: #dfc08d; box-shadow: 0 0 0 1px #dfc08d; opacity: 0.94; }
+        .track-row-highlighted { border-radius: 10px; }
+        .recent-header-bar {
+            padding-bottom: 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .recent-hero-title { font-size: 15px; font-weight: 700; color: #e8e6e0; }
+        .recent-hero-sub { font-size: 12px; color: #90949c; }
+        .recent-section-title { font-size: 14px; font-weight: 700; color: #c8ccd4; letter-spacing: 0.2px; }
+        .recent-album-card { padding: 2px; }
+        .recent-album-title { font-size: 13px; font-weight: 600; color: #ebe9e4; padding-left: 2px; }
+        .recent-album-sub { font-size: 11px; color: #8c9098; padding-left: 2px; }
+        .recent-age-pill {
+            background: rgba(16, 17, 19, 0.84); border: 1px solid rgba(223, 192, 141, 0.42);
+            color: #dfc08d; border-radius: 999px; padding: 2px 8px;
+            font-size: 10px; font-weight: 700;
+        }
+        .recent-track-age-pill {
+            background: rgba(223, 192, 141, 0.12); border: 1px solid rgba(223, 192, 141, 0.26);
+            color: #dfc08d; border-radius: 999px; padding: 2px 8px;
+            font-size: 10px; font-weight: 600;
+        }
     "#;
 
 #[cfg(test)]
@@ -4566,6 +4952,32 @@ mod tests {
 
         let fallback_pre = Cell::new(0.0);
         assert!((next_mute_toggle(0.0, &fallback_pre) - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn track_path_resolution_handles_file_uris_and_fallbacks() {
+        let fallback = Some(std::path::PathBuf::from("/music/fallback.flac"));
+        assert_eq!(
+            track_path_from_uri_or_fallback(
+                "file:///home/user/M%C3%BAsicas/Artist/01%20Track.flac",
+                fallback.clone()
+            ),
+            Some(std::path::PathBuf::from(
+                "/home/user/Músicas/Artist/01 Track.flac"
+            ))
+        );
+        assert_eq!(
+            track_path_from_uri_or_fallback("/music/direct.mp3", fallback.clone()),
+            Some(std::path::PathBuf::from("/music/direct.mp3"))
+        );
+        assert_eq!(
+            track_path_from_uri_or_fallback("", fallback.clone()),
+            fallback
+        );
+        assert_eq!(
+            track_path_from_uri_or_fallback("https://stream.example.com/audio.mp3", None),
+            None
+        );
     }
 }
 

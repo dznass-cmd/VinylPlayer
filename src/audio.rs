@@ -1,4 +1,7 @@
 use crate::dj::DjCrossfadeCurve;
+use crate::dsp::{
+    compute_replaygain_db, db_to_linear, DspConfig, ReplayGainSource, ReplayGainTags, EQ_BAND_COUNT,
+};
 use crate::playback_queue::{PlaybackQueue, QueueSnapshot};
 use anyhow::{Context, Result};
 use gst::prelude::*;
@@ -284,6 +287,9 @@ pub struct AudioEngine {
     deck_gain_1: Arc<AtomicU32>,
     pending_cue_0_us: Arc<AtomicI64>,
     pending_cue_1_us: Arc<AtomicI64>,
+    dsp: Arc<Mutex<DspConfig>>,
+    rg_tags_0: Arc<Mutex<ReplayGainTags>>,
+    rg_tags_1: Arc<Mutex<ReplayGainTags>>,
     crossfade: Arc<Mutex<Option<CrossfadeSession>>>,
     crossfade_managed: Arc<AtomicBool>,
     pending_gapless: Arc<Mutex<Option<GaplessPending>>>,
@@ -337,6 +343,9 @@ impl AudioEngine {
             deck_gain_1: Arc::new(AtomicU32::new((0.0f32).to_bits())),
             pending_cue_0_us: Arc::new(AtomicI64::new(0)),
             pending_cue_1_us: Arc::new(AtomicI64::new(0)),
+            dsp: Default::default(),
+            rg_tags_0: Default::default(),
+            rg_tags_1: Default::default(),
             crossfade: Default::default(),
             crossfade_managed: Arc::new(AtomicBool::new(false)),
             pending_gapless: Default::default(),
@@ -394,6 +403,72 @@ impl AudioEngine {
             &self.pending_cue_0_us
         } else {
             &self.pending_cue_1_us
+        }
+    }
+
+    fn rg_tags_arc(&self, idx: usize) -> &Arc<Mutex<ReplayGainTags>> {
+        if idx == 0 {
+            &self.rg_tags_0
+        } else {
+            &self.rg_tags_1
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn dsp(&self) -> DspConfig {
+        self.dsp.lock().unwrap().clone()
+    }
+
+    pub fn set_dsp(&self, cfg: DspConfig) {
+        *self.dsp.lock().unwrap() = cfg.clamped();
+        self.apply_dsp_to_deck(0);
+        self.apply_dsp_to_deck(1);
+    }
+
+    pub fn active_replaygain_status(&self) -> (f64, ReplayGainSource) {
+        let cfg = self.dsp.lock().unwrap().clone();
+        let tags = self.rg_tags_arc(self.active_deck()).lock().unwrap().clone();
+        compute_replaygain_db(&tags, &cfg)
+    }
+
+    fn apply_dsp_to_deck(&self, deck_idx: usize) {
+        let cfg = self.dsp.lock().unwrap().clone();
+        let tags = self.rg_tags_arc(deck_idx).lock().unwrap().clone();
+        let (rg_db, _) = compute_replaygain_db(&tags, &cfg);
+        let preamp_db = if cfg.eq_enabled {
+            cfg.eq_preamp_db
+        } else {
+            0.0
+        };
+        let linear_gain = db_to_linear(preamp_db + rg_db);
+
+        let el = self.deck_el(deck_idx);
+        let Some(bin) = el
+            .property::<Option<gst::Element>>("audio-sink")
+            .and_then(|s| s.downcast::<gst::Bin>().ok())
+        else {
+            return;
+        };
+
+        if let Some(eq) = bin.by_name("eq-10") {
+            let prop_names = [
+                "band0", "band1", "band2", "band3", "band4", "band5", "band6", "band7", "band8",
+                "band9",
+            ];
+            for (i, prop) in prop_names.iter().enumerate().take(EQ_BAND_COUNT) {
+                let gain = if cfg.eq_enabled {
+                    cfg.eq_bands[i].clamp(-24.0, 12.0)
+                } else {
+                    0.0
+                };
+                eq.set_property(prop, gain);
+            }
+        }
+        if let Some(dsp_gain) = bin.by_name("dsp-gain") {
+            dsp_gain.set_property("volume", linear_gain.clamp(0.0, 10.0));
+        }
+        if let Some(limiter) = bin.by_name("rg-limiter") {
+            limiter.set_property("enabled", cfg.limiter_enabled);
         }
     }
 
@@ -559,6 +634,8 @@ impl AudioEngine {
             ..Default::default()
         };
         drop(m);
+        *self.rg_tags_arc(deck_idx).lock().unwrap() = ReplayGainTags::default();
+        self.apply_dsp_to_deck(deck_idx);
         if notify_active {
             self.metadata_ver.fetch_add(1, Ordering::Relaxed);
             self.track_seq.fetch_add(1, Ordering::Relaxed);
@@ -1552,6 +1629,31 @@ impl AudioEngine {
                     }
                 }
                 drop(m);
+
+                let mut rg_changed = false;
+                {
+                    let mut rg = self.rg_tags_arc(deck_idx).lock().unwrap();
+                    if let Some(v) = tags.tags().get::<gst::tags::TrackGain>() {
+                        rg.track_gain_db = Some(v.get());
+                        rg_changed = true;
+                    }
+                    if let Some(v) = tags.tags().get::<gst::tags::TrackPeak>() {
+                        rg.track_peak = Some(v.get());
+                        rg_changed = true;
+                    }
+                    if let Some(v) = tags.tags().get::<gst::tags::AlbumGain>() {
+                        rg.album_gain_db = Some(v.get());
+                        rg_changed = true;
+                    }
+                    if let Some(v) = tags.tags().get::<gst::tags::AlbumPeak>() {
+                        rg.album_peak = Some(v.get());
+                        rg_changed = true;
+                    }
+                }
+                if rg_changed {
+                    self.apply_dsp_to_deck(deck_idx);
+                }
+
                 if is_active {
                     self.metadata_ver.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1650,9 +1752,24 @@ pub fn db_to_vu_deflection(db: f64) -> f64 {
 }
 
 fn make_audio_sink() -> Result<gst::Element> {
+    let sink = gst::ElementFactory::make("autoaudiosink")
+        .build()
+        .context("plugin autoaudiosink ausente")?;
+    build_dsp_sink_bin(sink)
+}
+
+fn build_dsp_sink_bin(output_sink: gst::Element) -> Result<gst::Element> {
     let bin = gst::Bin::new();
     let convert = gst::ElementFactory::make("audioconvert").build()?;
     let resample = gst::ElementFactory::make("audioresample").build()?;
+    let eq = gst::ElementFactory::make("equalizer-10bands")
+        .name("eq-10")
+        .build()?;
+    let dsp_gain = gst::ElementFactory::make("volume")
+        .name("dsp-gain")
+        .property("volume", 1.0_f64)
+        .build()?;
+    let convert_post = gst::ElementFactory::make("audioconvert").build()?;
     let xfade_vol = gst::ElementFactory::make("volume")
         .name("xfade-vol")
         .property("volume", 1.0_f64)
@@ -1661,11 +1778,60 @@ fn make_audio_sink() -> Result<gst::Element> {
         .property("interval", 25_000_000_u64)
         .property("post-messages", true)
         .build()?;
-    let sink = gst::ElementFactory::make("autoaudiosink")
+
+    if let Ok(limiter) = gst::ElementFactory::make("rglimiter")
+        .name("rg-limiter")
+        .property("enabled", true)
         .build()
-        .context("plugin autoaudiosink ausente")?;
-    bin.add_many([&convert, &resample, &xfade_vol, &level, &sink])?;
-    gst::Element::link_many([&convert, &resample, &xfade_vol, &level, &sink])?;
+    {
+        let convert_lim = gst::ElementFactory::make("audioconvert").build()?;
+        bin.add_many([
+            &convert,
+            &resample,
+            &eq,
+            &dsp_gain,
+            &convert_lim,
+            &limiter,
+            &convert_post,
+            &xfade_vol,
+            &level,
+            &output_sink,
+        ])?;
+        gst::Element::link_many([
+            &convert,
+            &resample,
+            &eq,
+            &dsp_gain,
+            &convert_lim,
+            &limiter,
+            &convert_post,
+            &xfade_vol,
+            &level,
+            &output_sink,
+        ])?;
+    } else {
+        bin.add_many([
+            &convert,
+            &resample,
+            &eq,
+            &dsp_gain,
+            &convert_post,
+            &xfade_vol,
+            &level,
+            &output_sink,
+        ])?;
+        gst::Element::link_many([
+            &convert,
+            &resample,
+            &eq,
+            &dsp_gain,
+            &convert_post,
+            &xfade_vol,
+            &level,
+            &output_sink,
+        ])?;
+    }
+
     let pad = convert
         .static_pad("sink")
         .context("pad do audioconvert ausente")?;
@@ -1836,6 +2002,9 @@ mod tests {
             deck_gain_1: Arc::new(AtomicU32::new((0.0f32).to_bits())),
             pending_cue_0_us: Arc::new(AtomicI64::new(0)),
             pending_cue_1_us: Arc::new(AtomicI64::new(0)),
+            dsp: Default::default(),
+            rg_tags_0: Default::default(),
+            rg_tags_1: Default::default(),
             crossfade: Default::default(),
             crossfade_managed: Arc::new(AtomicBool::new(false)),
             pending_gapless: Default::default(),
@@ -2475,5 +2644,67 @@ mod tests {
         let _ = engine.playbin.set_state(gst::State::Null);
         let _ = engine.aux_playbin.set_state(gst::State::Null);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn dsp_sink_applies_equalizer_bands_preamp_replaygain_and_limiter() {
+        use crate::dsp::{EqPreset, ReplayGainMode, ReplayGainSource};
+
+        let engine = test_fakesink_engine(false);
+        let fake0 = gst::ElementFactory::make("fakesink").build().unwrap();
+        let fake1 = gst::ElementFactory::make("fakesink").build().unwrap();
+        let bin0 = build_dsp_sink_bin(fake0).unwrap();
+        let bin1 = build_dsp_sink_bin(fake1).unwrap();
+        engine.playbin.set_property("audio-sink", &bin0);
+        engine.aux_playbin.set_property("audio-sink", &bin1);
+
+        let mut cfg = DspConfig::default();
+        cfg.apply_preset(EqPreset::VinylWarm);
+        cfg.eq_preamp_db = 0.0;
+        cfg.rg_mode = ReplayGainMode::Track;
+        cfg.limiter_enabled = true;
+        engine.set_dsp(cfg.clone());
+
+        let mut tag_list = gst::TagList::new();
+        {
+            let tags_mut = tag_list.make_mut();
+            tags_mut.add::<gst::tags::TrackGain>(&-6.0206, gst::TagMergeMode::Replace);
+            tags_mut.add::<gst::tags::TrackPeak>(&0.92, gst::TagMergeMode::Replace);
+        }
+        let msg = gst::message::Tag::new(&tag_list);
+        engine.handle_deck_message(0, &msg);
+
+        let (applied_db, src) = engine.active_replaygain_status();
+        assert_eq!(src, ReplayGainSource::TrackTag);
+        assert!((applied_db - (-6.0206)).abs() < 1e-3);
+
+        let dsp_bin = bin0.downcast::<gst::Bin>().unwrap();
+        let dsp_gain = dsp_bin.by_name("dsp-gain").unwrap();
+        let vol = dsp_gain.property::<f64>("volume");
+        assert!(
+            (vol - 0.5).abs() < 0.01,
+            "expected ~0.5 linear gain for -6dB RG, got {vol}"
+        );
+
+        let eq = dsp_bin.by_name("eq-10").unwrap();
+        assert!((eq.property::<f64>("band0") - EqPreset::VinylWarm.bands()[0]).abs() < 1e-6);
+
+        // Disabling EQ flattens bands cleanly without losing RG attenuation.
+        cfg.eq_enabled = false;
+        cfg.limiter_enabled = false;
+        engine.set_dsp(cfg.clone());
+        assert!(eq.property::<f64>("band0").abs() < 1e-6);
+        assert!((dsp_gain.property::<f64>("volume") - 0.5).abs() < 0.01);
+        if let Some(lim) = dsp_bin.by_name("rg-limiter") {
+            assert!(!lim.property::<bool>("enabled"));
+        }
+
+        // Switching RG to Off returns dsp-gain to unity.
+        cfg.rg_mode = ReplayGainMode::Off;
+        engine.set_dsp(cfg);
+        assert!((dsp_gain.property::<f64>("volume") - 1.0).abs() < 1e-6);
+
+        let _ = engine.playbin.set_state(gst::State::Null);
+        let _ = engine.aux_playbin.set_state(gst::State::Null);
     }
 }

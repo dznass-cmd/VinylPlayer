@@ -48,6 +48,11 @@
     <mediatype>audio/opus</mediatype>
   </provides>
   <releases>
+    <release version="0.5.0" date="2026-12-08">
+      <description>
+        <p>Introduces a dual-deck GStreamer 10-band graphic equalizer with analog presets, Track/Album ReplayGain loudness normalization with soft anti-clipping limiter, a new Recently Added sidebar tab (Alt+6) sorted by disk date, and clickable player-bar album cover art that jumps directly to the active track's album inside VinylPlayer.</p>
+      </description>
+    </release>
     <release version="0.4.1" date="2026-11-28">
       <description>
         <p>Adds interactive mouse-draggable crossfader, selectable crossfade curves (Equal-Power, Long Smooth, Sharp Drop), intro silence cue trimming, Next button/hotkey Auto-DJ integration, up-next setlist preview, full-library background acoustic sweep, and inline empty-library feedback.</p>

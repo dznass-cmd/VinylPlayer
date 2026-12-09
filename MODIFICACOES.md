@@ -1,6 +1,18 @@
 # Alterações do VinylPlayer
 
-Registro atualizado em 28/11/2026.
+Registro atualizado em 08/12/2026.
+
+## Release v0.5.0 — 10-Band Analog EQ, ReplayGain, Recently Added & Album Cover Jump — 08/12/2026
+
+- **DSP Engine & Presets (`src/dsp.rs`, `src/audio.rs`):**
+  - Added `DspConfig`, `EqPreset` (`Flat`, `Vinyl Warm`, `Rock`, `Jazz`, `Club / Bass`, `Vocal`, and automatic `Custom` detection), `ReplayGainMode` (`Off`, `Track`, `Album`), peak-clipping headroom guard, and untagged fallback gain trim (`-12 dB` to `+6 dB`).
+  - Upgraded GStreamer `build_dsp_sink_bin` across both Deck A and Deck B with `equalizer-10bands`, `dsp-gain` linear volume stage, and `rglimiter` soft anti-clipping limiter, decoding `TrackGain` / `TrackPeak` / `AlbumGain` / `AlbumPeak` stream tags independently per deck.
+- **10-Band Graphic Equalizer & ReplayGain Popover (`src/eq_view.rs`, `src/main.rs`, `src/theme.rs`, `src/state.rs`):**
+  - Added the interactive `EQ` rack button (`Ctrl+e`) on the bottom transport bar featuring 10 vertical band sliders (`30 Hz` – `15 kHz`), preset strip, EQ preamp slider, ReplayGain mode selector, live applied RG readout pill, master EQ toggle switch, and soft anti-clipping limiter switch.
+  - Persisted full DSP configuration (`eq_enabled`, `eq_preset`, `eq_preamp_db`, `eq_bands`, `rg_mode`, `rg_preamp_db`, `rg_fallback_db`, `limiter_enabled`) in `state.json` and themed all controls across all 6 analog palettes.
+- **Recently Added Tab & Clickable Track Cover Destination (`src/recent_view.rs`, `src/library.rs`, `src/main.rs`, `src/theme.rs`, `src/i18n.rs`):**
+  - Added the `Recently Added` (`Alt+6`) sidebar tab displaying recently added albums (newest-first grid cards with cover art, inline detail view navigation, and relative added-time badges) alongside recently added tracks sorted by disk timestamp (`max(created, modified)`), computed off the GTK main loop via `gio::spawn_blocking` with live `SearchHub` filtering and one-click `Play recent`.
+  - Made the playing track mini cover (`player-bar-cover`) in the bottom transport bar interactive: hovering highlights the artwork with a localized tooltip and clicking jumps directly inside VinylPlayer to that track's album view (`albums` -> `detail`), scrolling to and highlighting the active track.
 
 ## Release v0.4.1 — Interactive Crossfader, Mix Curves, Full-Library Sweep & DJ UX Refinements — 28/11/2026
 

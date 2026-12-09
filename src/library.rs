@@ -1,8 +1,11 @@
 //! Ordenação dos álbuns e extração de metadados sem carregar nem reproduzir faixas.
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::i18n::Language;
 
 #[allow(dead_code)]
 pub type AlbumGroups = BTreeMap<PathBuf, Vec<PathBuf>>;
@@ -404,6 +407,207 @@ pub fn ordered_albums(paths: Vec<PathBuf>) -> AlbumGroups {
         .collect()
 }
 
+/// Faixa ordenada para a aba de recém-adicionadas com timestamp Unix (segundos).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecentTrackItem {
+    pub path: PathBuf,
+    pub added_secs: u64,
+}
+
+/// Álbum ordenado para a aba de recém-adicionadas pela sua faixa mais nova.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecentAlbumItem {
+    pub album: AlbumMetadata,
+    pub added_secs: u64,
+}
+
+/// Catálogo combinado de álbuns e faixas recém-adicionadas em ordem decrescente de data.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RecentCatalog {
+    pub albums: Vec<RecentAlbumItem>,
+    pub tracks: Vec<RecentTrackItem>,
+}
+
+fn system_time_to_secs(time: std::io::Result<SystemTime>) -> u64 {
+    time.ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Extrai o instante em que a faixa entrou/foi atualizada no disco (`max(created, modified)`).
+///
+/// Usar o máximo entre `btime` e `mtime` garante que cópias preservando data original
+/// (`cp -a`, arquivos descompactados) e gravações/downloads novos subam para o topo.
+pub fn file_added_timestamp_secs(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return 0;
+    };
+    let modified = system_time_to_secs(meta.modified());
+    let created = system_time_to_secs(meta.created());
+    created.max(modified)
+}
+
+/// Constrói o catálogo de recém-adicionados usando timestamps reais do sistema de arquivos.
+pub fn build_recent_catalog(
+    paths: Vec<PathBuf>,
+    max_albums: usize,
+    max_tracks: usize,
+) -> RecentCatalog {
+    build_recent_catalog_with_timestamps(paths, file_added_timestamp_secs, max_albums, max_tracks)
+}
+
+/// Constrói o catálogo de recém-adicionados com leitor de timestamp injetável (ideal para testes).
+pub fn build_recent_catalog_with_timestamps<F>(
+    paths: Vec<PathBuf>,
+    timestamp_fn: F,
+    max_albums: usize,
+    max_tracks: usize,
+) -> RecentCatalog
+where
+    F: Fn(&Path) -> u64,
+{
+    if paths.is_empty() {
+        return RecentCatalog::default();
+    }
+
+    let mut timestamps: HashMap<PathBuf, u64> = HashMap::with_capacity(paths.len());
+    for p in &paths {
+        let ts = timestamp_fn(p);
+        timestamps.insert(p.clone(), ts);
+    }
+
+    let mut tracks: Vec<RecentTrackItem> = paths
+        .iter()
+        .map(|p| RecentTrackItem {
+            path: p.clone(),
+            added_secs: *timestamps.get(p).unwrap_or(&0),
+        })
+        .collect();
+
+    tracks.sort_by(|a, b| {
+        b.added_secs
+            .cmp(&a.added_secs)
+            .then_with(|| {
+                let an = a
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                let bn = b
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or_default();
+                natural_cmp(an, bn)
+            })
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    if tracks.len() > max_tracks {
+        tracks.truncate(max_tracks);
+    }
+
+    let album_metas = load_album_metadata(paths);
+    let mut albums: Vec<RecentAlbumItem> = album_metas
+        .into_iter()
+        .map(|album| {
+            let latest = album
+                .tracks
+                .iter()
+                .filter_map(|t| timestamps.get(t).copied())
+                .max()
+                .unwrap_or(0);
+            RecentAlbumItem {
+                album,
+                added_secs: latest,
+            }
+        })
+        .collect();
+
+    albums.sort_by(|a, b| {
+        b.added_secs
+            .cmp(&a.added_secs)
+            .then_with(|| compare_albums(&a.album, &b.album, AlbumSortMode::TitleAsc))
+    });
+    if albums.len() > max_albums {
+        albums.truncate(max_albums);
+    }
+
+    RecentCatalog { albums, tracks }
+}
+
+/// Formata idade relativa compacta para badges de recém-adicionadas em EN e PT-BR.
+pub fn format_relative_added(added_secs: u64, now_secs: u64, lang: Language) -> String {
+    if added_secs == 0 {
+        return String::new();
+    }
+    let delta = now_secs.saturating_sub(added_secs);
+    if delta < 60 {
+        return match lang {
+            Language::En => "Just now".to_string(),
+            Language::PtBr => "Agora".to_string(),
+        };
+    }
+    let mins = delta / 60;
+    if mins < 60 {
+        return match lang {
+            Language::En => format!("{mins}m ago"),
+            Language::PtBr => format!("Há {mins} min"),
+        };
+    }
+    let hours = delta / 3_600;
+    if hours < 24 {
+        return match lang {
+            Language::En => format!("{hours}h ago"),
+            Language::PtBr => format!("Há {hours}h"),
+        };
+    }
+    let days = delta / 86_400;
+    if days == 1 {
+        return match lang {
+            Language::En => "Yesterday".to_string(),
+            Language::PtBr => "Ontem".to_string(),
+        };
+    }
+    if days < 7 {
+        return match lang {
+            Language::En => format!("{days}d ago"),
+            Language::PtBr => format!("Há {days}d"),
+        };
+    }
+    let weeks = days / 7;
+    if days < 30 {
+        return match lang {
+            Language::En => format!("{weeks}w ago"),
+            Language::PtBr => format!("Há {weeks} sem"),
+        };
+    }
+    let months = days / 30;
+    if months < 12 {
+        return match lang {
+            Language::En => format!("{months}mo ago"),
+            Language::PtBr => {
+                if months == 1 {
+                    "Há 1 mês".to_string()
+                } else {
+                    format!("Há {months} meses")
+                }
+            }
+        };
+    }
+    let years = days / 365;
+    match lang {
+        Language::En => format!("{years}y ago"),
+        Language::PtBr => {
+            if years == 1 {
+                "Há 1 ano".to_string()
+            } else {
+                format!("Há {years} anos")
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -665,5 +869,102 @@ mod tests {
         assert_eq!(parsed.initial_key.as_deref(), Some("8A"));
         assert_eq!(parse_bpm_value("92,4"), Some(92));
         assert_eq!(parse_bpm_value("999"), None);
+    }
+
+    #[test]
+    fn recent_catalog_orders_by_timestamp_and_caps_limits() {
+        let p_old_1 = PathBuf::from("/tmp/recent_test/OldAlbum/01.flac");
+        let p_old_2 = PathBuf::from("/tmp/recent_test/OldAlbum/02.flac");
+        let p_mid = PathBuf::from("/tmp/recent_test/MidAlbum/01.flac");
+        let p_new_a = PathBuf::from("/tmp/recent_test/NewAlbum/01.flac");
+        let p_new_b = PathBuf::from("/tmp/recent_test/NewAlbum/02.flac");
+
+        let catalog = build_recent_catalog_with_timestamps(
+            vec![
+                p_old_1.clone(),
+                p_old_2.clone(),
+                p_mid.clone(),
+                p_new_a.clone(),
+                p_new_b.clone(),
+            ],
+            |p| match p.to_str() {
+                Some(s) if s.ends_with("NewAlbum/02.flac") => 5_000,
+                Some(s) if s.ends_with("NewAlbum/01.flac") => 4_000,
+                Some(s) if s.ends_with("MidAlbum/01.flac") => 3_000,
+                Some(s) if s.ends_with("OldAlbum/02.flac") => 2_000,
+                _ => 1_000,
+            },
+            2,
+            4,
+        );
+
+        assert_eq!(catalog.albums.len(), 2);
+        assert_eq!(catalog.albums[0].album.title, "NewAlbum");
+        assert_eq!(catalog.albums[0].added_secs, 5_000);
+        assert_eq!(catalog.albums[1].album.title, "MidAlbum");
+        assert_eq!(catalog.albums[1].added_secs, 3_000);
+
+        assert_eq!(catalog.tracks.len(), 4);
+        let track_paths: Vec<PathBuf> = catalog.tracks.into_iter().map(|t| t.path).collect();
+        assert_eq!(track_paths, vec![p_new_b, p_new_a, p_mid, p_old_2]);
+    }
+
+    #[test]
+    fn file_added_timestamp_reads_real_file_mtime() {
+        let dir = std::env::temp_dir().join(format!(
+            "vinylplayer_ts_test_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("track.flac");
+        let file = std::fs::File::create(&file_path).unwrap();
+        file.set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .unwrap();
+        let ts = file_added_timestamp_secs(&file_path);
+        assert!(ts >= 1_700_000_000);
+        assert_eq!(file_added_timestamp_secs(&dir.join("missing.flac")), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn formats_relative_added_time_en_and_pt_br() {
+        let now = 10_000_000_u64;
+        assert_eq!(format_relative_added(0, now, Language::En), "");
+        assert_eq!(
+            format_relative_added(now - 20, now, Language::En),
+            "Just now"
+        );
+        assert_eq!(
+            format_relative_added(now - 20, now, Language::PtBr),
+            "Agora"
+        );
+        assert_eq!(
+            format_relative_added(now - 15 * 60, now, Language::PtBr),
+            "Há 15 min"
+        );
+        assert_eq!(
+            format_relative_added(now - 3 * 3600, now, Language::En),
+            "3h ago"
+        );
+        assert_eq!(
+            format_relative_added(now - 86_400, now, Language::PtBr),
+            "Ontem"
+        );
+        assert_eq!(
+            format_relative_added(now - 4 * 86_400, now, Language::En),
+            "4d ago"
+        );
+        assert_eq!(
+            format_relative_added(now - 14 * 86_400, now, Language::PtBr),
+            "Há 2 sem"
+        );
+        assert_eq!(
+            format_relative_added(now - 65 * 86_400, now, Language::PtBr),
+            "Há 2 meses"
+        );
     }
 }

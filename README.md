@@ -9,7 +9,7 @@ Crafted with **Rust**, **GTK4 / Libadwaita**, and **GStreamer / PipeWire**.
 [![Rust](https://img.shields.io/badge/Rust-2021_Edition-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![GTK4](https://img.shields.io/badge/GUI-GTK4%20%2F%20Libadwaita-blue?logo=gnome&logoColor=white)](https://gtk.org/)
 [![Audio](https://img.shields.io/badge/Audio-GStreamer%20%2F%20PipeWire-brightgreen)](https://pipewire.org/)
-[![Version](https://img.shields.io/badge/Version-0.4.1-purple.svg)](Cargo.toml)
+[![Version](https://img.shields.io/badge/Version-0.5.0-purple.svg)](Cargo.toml)
 [![License](https://img.shields.io/badge/License-GPLv3-green.svg)](LICENSE)
 [![Arch Linux](https://img.shields.io/badge/Arch%20Linux-PKGBUILD%20Ready-1793d1?logo=arch-linux&logoColor=white)](packaging/arch/PKGBUILD)
 [![Flatpak](https://img.shields.io/badge/Flatpak-v0.4.1%20Ready-4a90d9?logo=flatpak&logoColor=white)](https://github.com/dznass-cmd/VinylPlayer/releases/tag/v0.4.1)
@@ -48,8 +48,10 @@ Crafted with **Rust**, **GTK4 / Libadwaita**, and **GStreamer / PipeWire**.
 
 ---
 
-### ⚡ Low-Latency Audio Engine
+### ⚡ Low-Latency Audio Engine & DSP Rack
 - **GStreamer (`playbin3`)** pipeline with native **PipeWire** output and automatic format negotiation.
+- **10-Band Analog Graphic Equalizer (`Ctrl+e`):** Built-in `equalizer-10bands` (`30 Hz` – `15 kHz`) with **Flat**, **Vinyl Warm**, **Rock**, **Jazz**, **Club / Bass**, and **Vocal** presets plus independent EQ Preamp and bypass switch.
+- **Per-Deck ReplayGain & Soft Limiter:** Track / Album ReplayGain loudness normalization (`rg_fallback_db` for untagged tracks, clipping headroom guard, and `rglimiter` anti-clipping) keeping Deck A & Deck B matched during Auto-DJ mixes.
 - Native decoding for lossless and popular audio formats: **FLAC**, **WAV**, **OGG**, **MP3**, **M4A**, **OPUS**, **AAC**.
 - Interactive seekbar with elapsed/total time display and instant scrubbing.
 - Accepts Hi-Res sources (24-bit / 96kHz+); the final output format depends on GStreamer, PipeWire, and the selected audio device.
@@ -59,6 +61,8 @@ Crafted with **Rust**, **GTK4 / Libadwaita**, and **GStreamer / PipeWire**.
 
 ### 📂 Smart Library & Playlists
 - **Album & Track Browsing:** Responsive cover grid and compact list view with high-resolution artwork extracted from embedded audio tags (FLAC/ID3v2) or local folder images (`cover.jpg`, `folder.png`).
+- **Recently Added Tab (`Alt+6`):** Dedicated view sorting newly added albums and tracks newest-first by disk timestamp with relative time badges, one-click **Play recent**, inline album details, and live search filtering.
+- **Jump to Playing Album:** Click the bottom player bar album cover at any time to navigate directly inside VinylPlayer to that track's album detail view with the active track highlighted.
 - **On-Disk LRU Thumbnail Cache:** Automatically downscales covers to 256px JPEG, reducing memory consumption by over 63% on large libraries.
 - **Native M3U8 Playlist Manager:**
   - Create, import, and export playlists adhering to the M3U/M3U8 standard.
@@ -124,7 +128,9 @@ To enable scrobbling, create an API account at [Last.fm](https://www.last.fm/api
 | <kbd>Alt</kbd> + <kbd>3</kbd> | Switch to Albums collection view |
 | <kbd>Alt</kbd> + <kbd>4</kbd> | Switch to Playlists view |
 | <kbd>Alt</kbd> + <kbd>5</kbd> | Switch to Auto-DJ Booth view |
+| <kbd>Alt</kbd> + <kbd>6</kbd> | Switch to Recently Added view |
 | <kbd>Ctrl</kbd> + <kbd>j</kbd> | Toggle Playback Queue side panel |
+| <kbd>Ctrl</kbd> + <kbd>e</kbd> | Toggle 10-Band EQ & ReplayGain rack |
 | <kbd>Ctrl</kbd> + <kbd>f</kbd> | Focus Playback Queue search field |
 | <kbd>Ctrl</kbd> + <kbd>o</kbd> | Open single audio track file dialog |
 | <kbd>Ctrl</kbd> + <kbd>,</kbd> | Open Settings (Library, Themes, Last.fm, Language) |

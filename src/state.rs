@@ -1,5 +1,6 @@
 use crate::audio::RepeatMode;
 use crate::dj::{DjConfig, DjCrossfadeCurve, DjMixMode, DjPoolSource};
+use crate::dsp::{DspConfig, EqPreset, ReplayGainMode, EQ_BAND_COUNT};
 use crate::playback_queue::QueueSnapshot;
 use gtk::gio::prelude::FileExt;
 use std::path::{Path, PathBuf};
@@ -107,6 +108,8 @@ pub struct AppState {
     pub language: Option<String>,
     /// Configurações do modo DJ automático e crossfade.
     pub dj: DjConfig,
+    /// Configurações de Equalizador 10 bandas, ReplayGain e limitador anti-clipping.
+    pub dsp: DspConfig,
 }
 
 impl Default for AppState {
@@ -134,6 +137,7 @@ impl Default for AppState {
             notifications: true,
             language: None,
             dj: DjConfig::default(),
+            dsp: DspConfig::default(),
         }
     }
 }
@@ -211,6 +215,14 @@ impl AppState {
             "dj_smart_cue": self.dj.smart_cue,
             "dj_trim_intro": self.dj.trim_intro_silence,
             "dj_tempo_match": self.dj.tempo_match,
+            "eq_enabled": self.dsp.eq_enabled,
+            "eq_preset": self.dsp.eq_preset.id(),
+            "eq_preamp_db": self.dsp.eq_preamp_db,
+            "eq_bands": self.dsp.eq_bands.to_vec(),
+            "rg_mode": self.dsp.rg_mode.id(),
+            "rg_preamp_db": self.dsp.rg_preamp_db,
+            "rg_fallback_db": self.dsp.rg_fallback_db,
+            "limiter_enabled": self.dsp.limiter_enabled,
         });
         if let Some(queue) = &self.queue {
             value["queue"] = queue.to_json();
@@ -240,7 +252,10 @@ impl AppState {
             state.volume = volume.clamp(0.0, 1.0);
         }
         if let Some(view) = value.get("active_view").and_then(|v| v.as_str()) {
-            if matches!(view, "overview" | "tracks" | "albums" | "playlists" | "dj") {
+            if matches!(
+                view,
+                "overview" | "tracks" | "albums" | "playlists" | "dj" | "recent"
+            ) {
                 state.active_view = view.into();
             }
         }
@@ -327,6 +342,38 @@ impl AppState {
         if let Some(tm) = value.get("dj_tempo_match").and_then(|v| v.as_bool()) {
             state.dj.tempo_match = tm;
         }
+        if let Some(eq_on) = value.get("eq_enabled").and_then(|v| v.as_bool()) {
+            state.dsp.eq_enabled = eq_on;
+        }
+        if let Some(p) = value.get("eq_preset").and_then(|v| v.as_str()) {
+            let preset = EqPreset::from_id(p);
+            state.dsp.apply_preset(preset);
+        }
+        if let Some(pre) = value.get("eq_preamp_db").and_then(|v| v.as_f64()) {
+            state.dsp.eq_preamp_db = pre;
+        }
+        if let Some(arr) = value.get("eq_bands").and_then(|v| v.as_array()) {
+            if arr.len() == EQ_BAND_COUNT {
+                for (i, item) in arr.iter().enumerate() {
+                    if let Some(db) = item.as_f64() {
+                        state.dsp.eq_bands[i] = db;
+                    }
+                }
+            }
+        }
+        if let Some(rg) = value.get("rg_mode").and_then(|v| v.as_str()) {
+            state.dsp.rg_mode = ReplayGainMode::from_id(rg);
+        }
+        if let Some(rgp) = value.get("rg_preamp_db").and_then(|v| v.as_f64()) {
+            state.dsp.rg_preamp_db = rgp;
+        }
+        if let Some(rgf) = value.get("rg_fallback_db").and_then(|v| v.as_f64()) {
+            state.dsp.rg_fallback_db = rgf;
+        }
+        if let Some(lim) = value.get("limiter_enabled").and_then(|v| v.as_bool()) {
+            state.dsp.limiter_enabled = lim;
+        }
+        state.dsp = state.dsp.clamped();
         state.last_track_path = value
             .get("last_track_path")
             .and_then(|v| v.as_str())
@@ -597,6 +644,10 @@ impl StateManager {
         dj.crossfade_secs = dj.crossfade_secs.clamp(0.0, 15.0);
         self.update(|state| state.dj = dj);
     }
+    pub fn update_dsp(&self, dsp: DspConfig) {
+        let cleaned = dsp.clamped();
+        self.update(|state| state.dsp = cleaned);
+    }
     pub fn update_queue(&self, snapshot: QueueSnapshot) {
         let queue = SavedQueue {
             tracks: Arc::new(snapshot.tracks),
@@ -847,6 +898,16 @@ mod tests {
                 trim_intro_silence: false,
                 tempo_match: true,
             },
+            dsp: DspConfig {
+                eq_enabled: true,
+                eq_preset: EqPreset::Custom,
+                eq_preamp_db: -2.0,
+                eq_bands: [3.0, 2.0, 1.0, 0.0, -1.0, 0.0, 1.5, 2.5, 3.0, 2.0],
+                rg_mode: ReplayGainMode::Track,
+                rg_preamp_db: 1.5,
+                rg_fallback_db: -4.0,
+                limiter_enabled: true,
+            },
         };
         let json = st.to_json();
         let restored = AppState::from_json(&json);
@@ -870,6 +931,7 @@ mod tests {
             Some("test_session_key_123")
         );
         assert_eq!(restored.lastfm_username.as_deref(), Some("vinyl_fan"));
+        assert_eq!(restored.dsp, st.dsp);
     }
 
     #[test]
@@ -1323,5 +1385,38 @@ mod tests {
         assert!(!loaded.dj.smart_cue);
         assert!(!loaded.dj.trim_intro_silence);
         assert!(loaded.dj.tempo_match);
+    }
+
+    #[test]
+    fn dsp_config_roundtrip_persistence() {
+        let config = TestConfig::new();
+        let manager = StateManager::with_path(config.path());
+        assert_eq!(manager.snapshot().dsp, DspConfig::default());
+
+        let mut custom = DspConfig::default();
+        custom.apply_preset(EqPreset::VinylWarm);
+        custom.eq_bands[0] = 6.5;
+        custom.eq_preset = EqPreset::Custom;
+        custom.eq_preamp_db = -3.0;
+        custom.rg_mode = ReplayGainMode::Album;
+        custom.rg_preamp_db = 2.0;
+        custom.rg_fallback_db = -4.5;
+        custom.limiter_enabled = false;
+        manager.update_dsp(custom.clone());
+        manager.flush_now().unwrap();
+
+        let loaded = AppState::load_from(&config.path());
+        assert_eq!(loaded.dsp, custom);
+    }
+
+    #[test]
+    fn recent_view_roundtrip_persistence() {
+        let config = TestConfig::new();
+        let manager = StateManager::with_path(config.path());
+        manager.update_active_view("recent");
+        manager.flush_now().unwrap();
+
+        let loaded = AppState::load_from(&config.path());
+        assert_eq!(loaded.active_view, "recent");
     }
 }
