@@ -17,6 +17,6 @@ pkgbase = vinylplayer
 	optdepends = gnome-keyring: armazenamento seguro das credenciais Last.fm
 	options = !lto
 	source = vinylplayer-0.5.0.tar.gz::https://github.com/dznass-cmd/VinylPlayer/releases/download/v0.5.0/VinylPlayer-0.5.0.tar.gz
-	sha256sums = 234041a98c7be604d4fce4b8515f2220ca144d2547689b5bf1f8f7195837bd43
+	sha256sums = 271c0a9eb85cc1a6a77efce5521eb991fca2643e2f44ed82602ea247f022b093
 
 pkgname = vinylplayer

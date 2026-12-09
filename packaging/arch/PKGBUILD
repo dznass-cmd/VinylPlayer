@@ -14,7 +14,7 @@ optdepends=(
 makedepends=('cargo')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/releases/download/v$pkgver/VinylPlayer-$pkgver.tar.gz")
-sha256sums=('234041a98c7be604d4fce4b8515f2220ca144d2547689b5bf1f8f7195837bd43')
+sha256sums=('271c0a9eb85cc1a6a77efce5521eb991fca2643e2f44ed82602ea247f022b093')
 
 prepare() {
   cd "VinylPlayer-$pkgver"
